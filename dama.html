@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dama Oyunu — 2 Kişilik (Klasik Checkers)</title>
+  <style>
+    :root{
+      --board-size: min(90vmin, 680px);
+      --dark: #333;
+      --light: #eee;
+      --red: #e74c3c;
+      --blue: #3498db;
+      --accent: #16a085;
+    }
+    *{ box-sizing: border-box; }
+    body{
+      margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+      background: #111; color: #fff; display:flex; align-items:center; justify-content:center; min-height:100vh;
+    }
+    .wrapper{ width: var(--board-size); max-width: 96vw; }
+    .topbar{
+      display:flex; align-items:center; justify-content:space-between; gap: .5rem; margin-bottom:.75rem;
+    }
+    .title{ font-weight:700; letter-spacing:.2px; }
+    .controls{ display:flex; gap:.5rem; flex-wrap:wrap; }
+    button{
+      border:1px solid #444; background:#1a1a1a; color:#fff; padding:.55rem .8rem; border-radius:.6rem; cursor:pointer;
+    }
+    button:hover{ background:#222; }
+    .status{ margin:.25rem 0 .75rem; font-size:.95rem; color:#cfd8dc; min-height:1.4em; }
+
+    .board{
+      width: 100%; aspect-ratio:1/1; display:grid; grid-template-columns: repeat(8, 1fr); border:6px solid #222; border-radius:16px; overflow:hidden;
+      box-shadow: 0 8px 30px rgba(0,0,0,.45);
+    }
+    .square{ position:relative; user-select:none; }
+    .square.dark{ background: var(--dark); }
+    .square.light{ background: var(--light); }
+    .square.highlight{ outline: 3px solid var(--accent); outline-offset:-3px; }
+    .square.move-target::after{
+      content:""; position:absolute; inset: 35% 35%; border-radius:50%; background: rgba(22,160,133,.9);
+      box-shadow: 0 0 0 4px rgba(22,160,133,.35);
+    }
+
+    .piece{
+      position:absolute; inset:7%; border-radius:50%; display:grid; place-items:center; font-weight:800; font-size: clamp(12px, 3.2vmin, 18px);
+      color:#fff; cursor:pointer; transition: transform .12s ease, box-shadow .12s ease; border: 4px solid rgba(255,255,255,.15);
+    }
+    .piece.red{ background: var(--red); }
+    .piece.blue{ background: var(--blue); }
+    .piece.king{ box-shadow: 0 0 0 3px rgba(255,215,0,.8), inset 0 0 18px rgba(0,0,0,.35); }
+    .piece.selected{ transform: scale(1.04); box-shadow: 0 10px 22px rgba(0,0,0,.35); }
+
+    .legend{ display:flex; gap:1rem; margin-top:.6rem; font-size:.9rem; color:#b0bec5; flex-wrap:wrap; }
+    .badge{ display:inline-flex; align-items:center; gap:.4rem; }
+    .dot{ width:.9rem; height:.9rem; border-radius:50%; }
+    .dot.red{ background: var(--red); }
+    .dot.blue{ background: var(--blue); }
+
+    .footer{ margin-top:.8rem; color:#9aa6ac; font-size:.85rem; }
+    a{ color:#7fd3ff; }
+  </style>
+</head>
+<body>
+  <div class="wrapper">
+    <div class="topbar">
+      <div class="title">Dama Oyunu — 2 Kişilik (Klasik Checkers)</div>
+      <div class="controls">
+        <button id="newGameBtn">Yeni Oyun</button>
+        <button id="flipBtn" title="Tahtayı ters çevir">Tahtayı Çevir</button>
+        <button id="tipsBtn" title="Bir ipucu göster">İpucu</button>
+      </div>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="board" id="board"></div>
+    <div class="legend">
+      <span class="badge"><span class="dot red"></span> Kırmızı (Başlar)</span>
+      <span class="badge"><span class="dot blue"></span> Mavi</span>
+      <span>• Zorunlu yeme kuralı aktif • Çoklu atlayış desteklenir • Son sıraya gelen taş <strong>Şah</strong> olur</span>
+    </div>
+    <div class="footer">Kurallar: Amerikan/klasik checkers. Türk daması (ortogonal) oynamak istersen söyle, kuralları ona göre güncelleyeyim.</div>
+  </div>
+
+  <script>
+  // --- Basit 2 kişilik Dama (American/Classic Checkers) ---
+  // - 8x8 tahta, koyu karelerde oynanır
+  // - Kırmızı yukarıdan aşağıya doğru başlar ve ilk hamleyi yapar
+  // - Zorunlu yeme ve çoklu atlayış kuralları aktif
+
+  const boardEl = document.getElementById('board');
+  const statusEl = document.getElementById('status');
+  const newGameBtn = document.getElementById('newGameBtn');
+  const tipsBtn = document.getElementById('tipsBtn');
+  const flipBtn = document.getElementById('flipBtn');
+
+  const SIZE = 8;
+  let pieces = []; // {id,color:'red'|'blue', row, col, king:boolean}
+  let currentPlayer = 'red';
+  let selectedId = null;
+  let forcedChain = false; // çoklu yeme sırasında aynı taşla devam zorunluluğu
+  let flipped = false; // görünümü çevirmek için
+
+  // Yardımcılar
+  const inBounds = (r,c) => r>=0 && r<SIZE && c>=0 && c<SIZE;
+  const darkSquare = (r,c) => (r+c)%2===1;
+  const key = (r,c) => `${r}-${c}`;
+
+  function init() {
+    // Tahta karelerini çiz
+    boardEl.innerHTML = '';
+    for (let r=0; r<SIZE; r++){
+      for (let c=0; c<SIZE; c++){
+        const sq = document.createElement('div');
+        sq.className = `square ${darkSquare(r,c)?'dark':'light'}`;
+        sq.dataset.row = r; sq.dataset.col = c;
+        sq.addEventListener('click', onSquareClick);
+        boardEl.appendChild(sq);
+      }
+    }
+  }
+
+  function newGame(){
+    pieces = [];
+    let id=1;
+    // Mavi üstte (satırlar 0..2) koyu karelere
+    for(let r=0;r<3;r++){
+      for(let c=0;c<SIZE;c++){
+        if(darkSquare(r,c)) pieces.push({id:id++, color:'blue', row:r, col:c, king:false});
+      }
+    }
+    // Kırmızı altta (satırlar 5..7)
+    for(let r=SIZE-3;r<SIZE;r++){
+      for(let c=0;c<SIZE;c++){
+        if(darkSquare(r,c)) pieces.push({id:id++, color:'red', row:r, col:c, king:false});
+      }
+    }
+    currentPlayer = 'red';
+    selectedId = null; forcedChain = false;
+    render();
+    setStatus(`${pretty(currentPlayer)} oynuyor`);
+  }
+
+  function setStatus(msg){ statusEl.textContent = msg; }
+
+  function render(){
+    // Tüm karelerden taş/işaret temizle
+    [...boardEl.children].forEach(sq=>{
+      sq.innerHTML='';
+      sq.classList.remove('highlight','move-target');
+    });
+    // Taşları yerleştir
+    for(const p of pieces){
+      const idx = squareIndexFromRC(p.row,p.col);
+      const sq = boardEl.children[idx];
+      if(!sq) continue;
+      const el = document.createElement('div');
+      el.className = `piece ${p.color} ${p.king?'king':''} ${selectedId===p.id?'selected':''}`;
+      el.textContent = p.king ? 'ŞAH' : '';
+      el.addEventListener('click', (e)=>{ e.stopPropagation(); onPieceClick(p.id); });
+      sq.appendChild(el);
+    }
+    // Flip görünüm
+    boardEl.style.transform = flipped ? 'rotate(180deg)' : 'none';
+    for (const child of boardEl.children){ child.style.transform = flipped ? 'rotate(180deg)' : 'none'; }
+  }
+
+  function squareIndexFromRC(r,c){
+    // Grid, DOM sırası satır-satır gidiyor
+    return r*SIZE + c;
+  }
+
+  function getPieceAt(r,c){ return pieces.find(p=>p.row===r && p.col===c); }
+
+  function onPieceClick(id){
+    const p = pieces.find(x=>x.id===id);
+    if(!p) return;
+    if(p.color !== currentPlayer) return; // sıradaki oyuncu değil
+
+    // Zorunlu yeme varsa, sadece yiyebilen taş seçilebilir
+    const mustCapture = hasAnyCapture(currentPlayer);
+    const moves = legalMovesForPiece(p, mustCapture);
+    if(mustCapture && moves.every(m=>!m.capture)) return;
+
+    selectedId = (selectedId===id ? null : id);
+    render();
+    highlightMoves(moves);
+  }
+
+  function onSquareClick(e){
+    const r = parseInt(e.currentTarget.dataset.row,10);
+    const c = parseInt(e.currentTarget.dataset.col,10);
+    if(selectedId==null) return;
+
+    const p = pieces.find(x=>x.id===selectedId);
+    if(!p) return;
+
+    const mustCapture = hasAnyCapture(currentPlayer);
+    const moves = legalMovesForPiece(p, mustCapture);
+    const chosen = moves.find(m=> m.to.r===r && m.to.c===c);
+    if(!chosen) return; // geçersiz hedef
+
+    // Hamleyi uygula
+    applyMove(p, chosen);
+  }
+
+  function pretty(color){ return color==='red' ? 'Kırmızı' : 'Mavi'; }
+
+  function directionFor(color){ return color==='red' ? -1 : 1; }
+
+  function legalMovesForPiece(p, mustCaptureOnly=false){
+    const moves = [];
+    const dir = directionFor(p.color);
+    const steps = p.king ? [1,-1] : [dir];
+
+    // Basit adımlar (yeme yok)
+    if(!mustCaptureOnly){
+      for(const dr of steps){
+        for(const dc of [-1,1]){
+          const r = p.row + dr;
+          const c = p.col + dc;
+          if(inBounds(r,c) && !getPieceAt(r,c)){
+            moves.push({ to:{r,c}, capture:null });
+          }
+        }
+      }
+    }
+
+    // Yeme hamleleri (zorunlu)
+    for(const dr of steps){
+      for(const dc of [-1,1]){
+        const mr = p.row + dr; // middle
+        const mc = p.col + dc;
+        const tr = p.row + 2*dr; // target
+        const tc = p.col + 2*dc;
+        if(!inBounds(tr,tc)) continue;
+        const mid = getPieceAt(mr,mc);
+        if(mid && mid.color!==p.color && !getPieceAt(tr,tc)){
+          moves.push({ to:{r:tr,c:tc}, capture: mid });
+        }
+      }
+    }
+
+    // Eğer herhangi bir taş yiyebiliyorsa, sadece capture içerenleri döndür
+    if(hasAnyCapture(p.color)){
+      const caps = moves.filter(m=>m.capture);
+      return caps.length? caps : moves; // güvenlik
+    }
+    return moves;
+  }
+
+  function hasAnyCapture(color){
+    for(const p of pieces){
+      if(p.color!==color) continue;
+      const dir = directionFor(p.color);
+      const steps = p.king ? [1,-1] : [dir];
+      for(const dr of steps){
+        for(const dc of [-1,1]){
+          const mr = p.row + dr, mc = p.col + dc, tr = p.row + 2*dr, tc = p.col + 2*dc;
+          if(!inBounds(tr,tc)) continue;
+          const mid = getPieceAt(mr,mc);
+          if(mid && mid.color!==p.color && !getPieceAt(tr,tc)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function highlightMoves(moves){
+    // Seçili taş karesini vurgula
+    const p = pieces.find(x=>x.id===selectedId);
+    if(p){
+      const sq = boardEl.children[squareIndexFromRC(p.row,p.col)];
+      sq.classList.add('highlight');
+    }
+    for(const m of moves){
+      const idx = squareIndexFromRC(m.to.r, m.to.c);
+      const sq = boardEl.children[idx];
+      if(!sq) continue;
+      sq.classList.add('move-target');
+    }
+  }
+
+  function applyMove(p, move){
+    // taşın konumunu güncelle
+    p.row = move.to.r; p.col = move.to.c;
+
+    // Yediyse, karşı taşı kaldır
+    if(move.capture){
+      pieces = pieces.filter(x=> x.id !== move.capture.id);
+    }
+
+    // Şah olma
+    if(!p.king){
+      if( (p.color==='red' && p.row===0) || (p.color==='blue' && p.row===SIZE-1) ){
+        p.king = true;
+      }
+    }
+
+    // Çoklu yeme kontrolü: Eğer bu hamle bir yeme ise ve devam mümkünse aynı oyuncu aynı taşla devam eder
+    if(move.capture){
+      const further = legalMovesForPiece(p, true).filter(m=>m.capture);
+      if(further.length){
+        selectedId = p.id; // aynı taş seçili kalsın
+        forcedChain = true;
+        render();
+        highlightMoves(further);
+        setStatus(`${pretty(currentPlayer)} çoklu yeme yapabilir — devam et`);
+        return; // sıra değişmez
+      }
+    }
+
+    // Sıra değişimi
+    selectedId = null; forcedChain = false;
+    currentPlayer = (currentPlayer==='red'?'blue':'red');
+    render();
+
+    // Oyun sonu kontrol
+    const winner = checkGameOver();
+    if(winner){ setStatus(`${pretty(winner)} kazandı! Yeni oyun için tıklayın.`); return; }
+
+    // Hamlesi yok mu?
+    if(!playerHasAnyMove(currentPlayer)){
+      const other = (currentPlayer==='red'?'blue':'red');
+      setStatus(`${pretty(currentPlayer)} hamle yapamıyor — ${pretty(other)} kazandı!`);
+      return;
+    }
+
+    setStatus(`${pretty(currentPlayer)} oynuyor`);
+  }
+
+  function playerHasAnyMove(color){
+    for(const p of pieces){
+      if(p.color!==color) continue;
+      const mustCapture = hasAnyCapture(color);
+      const mv = legalMovesForPiece(p, mustCapture);
+      if(mv.length) return true;
+    }
+    return false;
+  }
+
+  function checkGameOver(){
+    const reds = pieces.filter(p=>p.color==='red').length;
+    const blues = pieces.filter(p=>p.color==='blue').length;
+    if(reds===0) return 'blue';
+    if(blues===0) return 'red';
+    return null;
+  }
+
+  // İpucu: Zorunlu yeme varsa birini işaretle; yoksa rastgele geçerli hamle
+  function showTip(){
+    const must = hasAnyCapture(currentPlayer);
+    let candidates = [];
+    for(const p of pieces){
+      if(p.color!==currentPlayer) continue;
+      const ms = legalMovesForPiece(p, must);
+      if(ms.length){ candidates.push({p, ms}); }
+    }
+    if(!candidates.length){ setStatus('Geçerli hamle yok.'); return; }
+    // Öncelik: capture
+    const withCap = candidates.filter(x=> x.ms.some(m=>m.capture));
+    const pick = (withCap.length? withCap : candidates)[0];
+    selectedId = pick.p.id; render(); highlightMoves(pick.ms);
+    setStatus('İpucu: yeşil noktalar geçerli hedefleri gösterir.');
+  }
+
+  // Tahtayı görsel olarak çevir
+  function flipBoard(){ flipped = !flipped; render(); }
+
+  // Eventler
+  newGameBtn.addEventListener('click', newGame);
+  tipsBtn.addEventListener('click', showTip);
+  flipBtn.addEventListener('click', flipBoard);
+
+  // Başlat
+  init();
+  newGame();
+  </script>
+</body>
+</html>
